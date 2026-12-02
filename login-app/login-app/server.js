@@ -1,44 +1,57 @@
 "use strict";
 const path = require("path");
-const fs = require("fs");
+const crypto = require("crypto");
 const express = require("express");
 const helmet = require("helmet");
 const cookieParser = require("cookie-parser");
 const rateLimit = require("express-rate-limit");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const { DatabaseSync } = require("node:sqlite");
+const { Pool, types } = require("pg");
 
 /* ---------- Config ---------- */
 const PORT = process.env.PORT || 3000;
 const PROD = process.env.NODE_ENV === "production";
-const JWT_SECRET = process.env.JWT_SECRET || require("crypto").randomBytes(48).toString("hex");
+const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(48).toString("hex");
 if (!process.env.JWT_SECRET) console.warn("WARNING: JWT_SECRET not set. Sessions will reset on restart.");
 const SESSION_SECONDS = 30 * 60;
 const MAX_ATTEMPTS = 5, LOCK_MS = 5 * 60 * 1000;
 
-/* ---------- Database ---------- */
-const dataDir = process.env.DATA_DIR || path.join(__dirname, "data");
-fs.mkdirSync(dataDir, { recursive: true });
-const db = new DatabaseSync(path.join(dataDir, "app.db"));
-db.exec("PRAGMA journal_mode = WAL");
-db.exec(`
-  CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    password_hash TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    failed_attempts INTEGER NOT NULL DEFAULT 0,
-    locked_until INTEGER NOT NULL DEFAULT 0
-  )
-`);
-// Statements are prepared on every call (avoids a "statement has been finalized" bug in older Node 22 builds)
+if (!process.env.DATABASE_URL) {
+  console.error("ERROR: DATABASE_URL is not set. Add your Postgres connection string as an environment variable.");
+  process.exit(1);
+}
+
+/* ---------- Database (Postgres) ---------- */
+types.setTypeParser(20, v => Number(v)); // return BIGINT columns as numbers
+const local = /@(localhost|127\.0\.0\.1)/.test(process.env.DATABASE_URL);
+const hasSslMode = /sslmode=/.test(process.env.DATABASE_URL);
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: local || hasSslMode ? undefined : true,
+  max: 5
+});
+pool.on("error", err => console.error("Database pool error:", err.message));
+
+async function initDb() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY,
+      username TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
+      locked_until BIGINT NOT NULL DEFAULT 0
+    )`);
+  await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower ON users (lower(username))");
+}
 const q = {
-  byName: n => db.prepare("SELECT * FROM users WHERE username = ?").get(n),
-  byId: id => db.prepare("SELECT id, username, created_at FROM users WHERE id = ?").get(id),
-  insert: (u, h, t) => db.prepare("INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)").run(u, h, t),
-  fail: (n, until, id) => db.prepare("UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?").run(n, until, id),
-  reset: id => db.prepare("UPDATE users SET failed_attempts = 0, locked_until = 0 WHERE id = ?").run(id)
+  byName: async n => (await pool.query("SELECT * FROM users WHERE lower(username) = lower($1)", [n])).rows[0],
+  byId: async id => (await pool.query("SELECT id, username, created_at FROM users WHERE id = $1", [id])).rows[0],
+  insert: (u, h, t) => pool.query("INSERT INTO users (username, password_hash, created_at) VALUES ($1, $2, $3)", [u, h, t]),
+  fail: (n, until, id) => pool.query("UPDATE users SET failed_attempts = $1, locked_until = $2 WHERE id = $3", [n, until, id]),
+  reset: id => pool.query("UPDATE users SET failed_attempts = 0, locked_until = 0 WHERE id = $1", [id]),
+  all: async () => (await pool.query("SELECT id, username, created_at, locked_until FROM users ORDER BY id DESC")).rows
 };
 
 /* ---------- App ---------- */
@@ -47,6 +60,8 @@ app.set("trust proxy", 1);
 app.use(helmet());
 app.use(express.json({ limit: "10kb" }));
 app.use(cookieParser());
+
+const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, limit: 50, standardHeaders: true, legacyHeaders: false,
@@ -61,14 +76,14 @@ function setSession(res, userId) {
     httpOnly: true, secure: PROD, sameSite: "strict", maxAge: SESSION_SECONDS * 1000, path: "/"
   });
 }
-function requireAuth(req, res, next) {
-  try {
-    const { sub } = jwt.verify(req.cookies.session, JWT_SECRET);
-    const user = q.byId(sub);
-    if (!user) throw new Error("no user");
-    req.user = user; next();
-  } catch { res.status(401).json({ error: "Not logged in." }); }
-}
+const requireAuth = wrap(async (req, res, next) => {
+  let sub;
+  try { ({ sub } = jwt.verify(req.cookies.session, JWT_SECRET)); }
+  catch { return res.status(401).json({ error: "Not logged in." }); }
+  const user = await q.byId(sub);
+  if (!user) return res.status(401).json({ error: "Not logged in." });
+  req.user = user; next();
+});
 function validCreds(username, password) {
   if (typeof username !== "string" || typeof password !== "string") return "Invalid input.";
   if (!/^[A-Za-z0-9_]{3,24}$/.test(username)) return "Username must be 3-24 letters, numbers or underscores.";
@@ -78,21 +93,25 @@ function validCreds(username, password) {
   return null;
 }
 
-app.post("/api/register", authLimiter, async (req, res) => {
+app.post("/api/register", authLimiter, wrap(async (req, res) => {
   const { username, password } = req.body || {};
   const problem = validCreds(username, password);
   if (problem) return res.status(400).json({ error: problem });
-  if (q.byName(username)) return res.status(409).json({ error: "That username is taken." });
+  if (await q.byName(username)) return res.status(409).json({ error: "That username is taken." });
   const hash = await bcrypt.hash(password, 12);
-  q.insert(username, hash, Date.now());
+  try { await q.insert(username, hash, Date.now()); }
+  catch (e) {
+    if (e.code === "23505") return res.status(409).json({ error: "That username is taken." });
+    throw e;
+  }
   res.status(201).json({ ok: true });
-});
+}));
 
-app.post("/api/login", authLimiter, async (req, res) => {
+app.post("/api/login", authLimiter, wrap(async (req, res) => {
   const { username, password } = req.body || {};
   const bad = { error: "Incorrect username or password." };
   if (typeof username !== "string" || typeof password !== "string") return res.status(400).json(bad);
-  const user = q.byName(username);
+  const user = await q.byName(username);
   if (!user) { await bcrypt.compare(password, DUMMY_HASH); return res.status(401).json(bad); }
   if (user.locked_until > Date.now()) {
     const mins = Math.ceil((user.locked_until - Date.now()) / 60000);
@@ -100,19 +119,37 @@ app.post("/api/login", authLimiter, async (req, res) => {
   }
   if (!(await bcrypt.compare(password, user.password_hash))) {
     const failed = user.failed_attempts + 1;
-    if (failed >= MAX_ATTEMPTS) q.fail(0, Date.now() + LOCK_MS, user.id);
-    else q.fail(failed, 0, user.id);
+    if (failed >= MAX_ATTEMPTS) await q.fail(0, Date.now() + LOCK_MS, user.id);
+    else await q.fail(failed, 0, user.id);
     return res.status(401).json(bad);
   }
-  q.reset(user.id);
+  await q.reset(user.id);
   setSession(res, user.id);
   res.json({ ok: true });
-});
+}));
 
 app.post("/api/logout", (req, res) => { res.clearCookie("session", { path: "/" }); res.json({ ok: true }); });
 app.get("/api/me", requireAuth, (req, res) => res.json({ username: req.user.username, createdAt: req.user.created_at }));
 
-app.use(express.static(path.join(__dirname, "public")));
-app.use((req, res) => res.status(404).json({ error: "Not found." }));
+/* ---------- Admin: list registered users (protected by ADMIN_KEY) ---------- */
+const sha = v => crypto.createHash("sha256").update(String(v)).digest();
+app.post("/api/admin/users", authLimiter, wrap(async (req, res) => {
+  const adminKey = process.env.ADMIN_KEY;
+  if (!adminKey) return res.status(503).json({ error: "Admin view is off. Set ADMIN_KEY on the server." });
+  const given = (req.body || {}).key;
+  if (typeof given !== "string" || !crypto.timingSafeEqual(sha(given), sha(adminKey)))
+    return res.status(401).json({ error: "Wrong admin key." });
+  const users = await q.all();
+  res.json({ users: users.map(u => ({ id: u.id, username: u.username, createdAt: u.created_at, locked: u.locked_until > Date.now() })) });
+}));
 
-app.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
+app.use(express.static(path.join(__dirname, "public")));
+app.use("/api", (req, res) => res.status(404).json({ error: "Not found." }));
+app.use((err, req, res, next) => {
+  console.error("Server error:", err);
+  res.status(500).json({ error: "Server error. Please try again." });
+});
+
+initDb()
+  .then(() => app.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`)))
+  .catch(err => { console.error("Could not connect to the database:", err.message); process.exit(1); });
