@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="card">
+
+    <section id="loginView">
+      <h1>Welcome back</h1>
+      <p class="sub">Log in to your account.</p>
+      <form id="loginForm">
+        <label for="lUser">Username</label>
+        <input id="lUser" autocomplete="username" required>
+        <label for="lPass">Password</label>
+        <input id="lPass" type="password" autocomplete="current-password" required>
+        <button type="submit" id="lBtn">Log in</button>
+      </form>
+      <div class="msg" id="lMsg" role="alert"></div>
+      <div class="switch">No account? <a href="#" id="toReg">Create one</a></div>
+    </section>
+
+    <section id="regView" class="hidden">
+      <h1>Create account</h1>
+      <p class="sub">Password: 10+ characters with upper case, lower case and a number.</p>
+      <form id="regForm">
+        <label for="rUser">Username</label>
+        <input id="rUser" autocomplete="username" minlength="3" maxlength="24" pattern="[A-Za-z0-9_]+" required>
+        <label for="rPass">Password</label>
+        <input id="rPass" type="password" autocomplete="new-password" minlength="10" required>
+        <label for="rPass2">Confirm password</label>
+        <input id="rPass2" type="password" autocomplete="new-password" required>
+        <button type="submit">Create account</button>
+      </form>
+      <div class="msg" id="rMsg" role="alert"></div>
+      <div class="switch">Have an account? <a href="#" id="toLogin">Log in</a></div>
+    </section>
+
+    <section id="dashView" class="hidden">
+      <h1>You’re logged in</h1>
+      <p class="sub" id="dashHello"></p>
+      <p class="sub" id="dashSince"></p>
+      <button id="logoutBtn" class="ghost">Log out</button>
+    </section>
+
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
