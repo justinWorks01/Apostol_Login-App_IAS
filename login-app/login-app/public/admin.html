@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Admin – registered users</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="card wide">
+    <h1>Registered users</h1>
+    <p class="sub">Enter your admin key to see who has signed up. Passwords are stored as hashes and cannot be shown.</p>
+    <form id="adminForm">
+      <label for="key">Admin key</label>
+      <input id="key" type="password" autocomplete="off" required>
+      <button type="submit">Show users</button>
+    </form>
+    <div class="msg" id="aMsg" role="alert"></div>
+    <div class="tablewrap hidden" id="tableWrap">
+      <table>
+        <thead><tr><th>#</th><th>Username</th><th>Registered</th><th>Locked</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="switch"><a href="/">Back to login</a></div>
+  </main>
+  <script src="admin.js"></script>
+</body>
+</html>

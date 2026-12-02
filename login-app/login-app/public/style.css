@@ -16,3 +16,8 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .switch{margin-top:18px;text-align:center;font-size:.9rem;color:var(--mute)}
 .switch a{color:var(--accent)}
 .hidden{display:none}
+.card.wide{max-width:680px}
+.tablewrap{margin-top:16px;overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}
+th{color:var(--mute);font-weight:600}
