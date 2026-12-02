@@ -7,7 +7,7 @@ const cookieParser = require("cookie-parser");
 const rateLimit = require("express-rate-limit");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const Database = require("better-sqlite3");
+const { DatabaseSync } = require("node:sqlite");
 
 /* ---------- Config ---------- */
 const PORT = process.env.PORT || 3000;
@@ -20,8 +20,8 @@ const MAX_ATTEMPTS = 5, LOCK_MS = 5 * 60 * 1000;
 /* ---------- Database ---------- */
 const dataDir = process.env.DATA_DIR || path.join(__dirname, "data");
 fs.mkdirSync(dataDir, { recursive: true });
-const db = new Database(path.join(dataDir, "app.db"));
-db.pragma("journal_mode = WAL");
+const db = new DatabaseSync(path.join(dataDir, "app.db"));
+db.exec("PRAGMA journal_mode = WAL");
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
